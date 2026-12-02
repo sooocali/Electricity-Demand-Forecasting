@@ -130,6 +130,12 @@ display(predictions)
 ```
 ## 8. Time Series Decomposition
 
+This cell separates each region's daily average electricity demand into **trend**, **weekly seasonality**, **annual seasonality**, and a **remainder**. Each input series contains one MW value per training date. `causal_fill` fills missing model inputs using past observations; the original training series keeps its missing targets for scoring. The checks require positive values, the configured training end date, and more than two years of data for annual decomposition.
+
+Weekly STL uses a 7-day cycle. MSTL estimates both 7-day and 365-day cycles, helping distinguish weekday patterns from changes across the year. The five panels show the input series and its four estimated components; the remainder is the variation left after subtracting the trend and seasonal components.
+
+Read the strength table separately for each region: values nearer **1** indicate a stronger component relative to the remainder, while values nearer **0** indicate a weaker one. These strengths are not percentages that add to 100%. Use the plots and table together to explain which patterns the forecasting models should capture. Sections 8–12 prepare and assess modeling choices; their outputs do not automatically change the earlier forecasting functions.
+
 ```{python}
 import matplotlib.pyplot as plt
 import numpy as np
@@ -198,6 +204,12 @@ for region, row in strength.iterrows():
 ```
 
 ## 9. Feature Engineering
+
+This cell turns dates into predictors that are known before demand is observed. `unique_id` identifies the region and `ds` stores the date. The six weekday indicators represent Tuesday through Sunday, with Monday as the reference day; for example, Tuesday has `weekday_1 = 1`. `trend` measures elapsed time in years. Each Fourier pair adds a sine and cosine wave to describe the annual demand pattern: `K = 2` means four Fourier columns, and larger `K` allows a more flexible seasonal shape.
+
+The code compares `K = 1, 2, 3` using expanding training windows. At each cutoff, it fits a regression on earlier dates and predicts every day through the largest configured horizon, which is 14 days by default. It scores only observed targets using **MAPE**, the average absolute error as a percentage of actual demand. Lower MAPE is better. The selected shared `K` minimizes the mean of the regional MAPE scores, giving each region equal weight.
+
+The outputs are the comparison table, the selected `fourier_k`, and `train_features`. The predictor lists prepare inputs for later regression or ARIMA-with-predictors models; creating these lists does not itself fit those forecasting models.
 
 ```{python}
 annual_period = 365.25
@@ -271,6 +283,10 @@ train_features = pd.concat([
 
 ## 10. Post-Feature Engineering EDA
 
+This cell checks that the engineered predictors are complete and aligned with the dates they describe. It builds the same calendar features for the holdout dates using the `K` chosen from training. These future calendar values are available in advance, so creating them does not use holdout demand. `X_df` contains one row per region and holdout date, with the weekday and Fourier predictors.
+
+The assertions stop execution if a region/date pair is duplicated, a predictor is missing or non-finite, or a region's holdout dates differ from the expected calendar. The displayed table should report **0 missing predictors**. The plot shows the Fourier waves over the first 365 training dates for the first region. Their values run between -1 and 1 and are predictor values, not demand in MW. This cell checks feature construction; it does not yet show how strongly those features explain observed demand.
+
 ```{python}
 holdout_dates = pd.date_range(cfg["TEST_START"], cfg["TEST_END"], freq="D")
 future_features = pd.concat([
@@ -300,6 +316,12 @@ plt.show()
 ```
 
 ## 11. Transformation Assessment
+
+This cell compares three ways to represent positive training demand: the original **MW scale**, the **natural log**, and **Box–Cox**. Logs compress large values more than small ones, which can help when variability grows with demand. Box–Cox provides a family of power transformations; the code estimates a separate `Lambda` for each region using its training data. A lambda of 0 corresponds to a log transformation, while 1 gives the original values minus 1.
+
+Read the plots alongside the table. **Skewness** closer to 0 indicates a more symmetric distribution. **Level-spread rho** is the Spearman correlation between the mean and standard deviation across complete, non-overlapping 28-day windows; a value closer to 0 suggests a weaker monotonic relationship between demand level and variability. The blank lambda entries for MW and Log are intentional because this cell only estimates lambda for Box–Cox.
+
+These comparisons support a transformation decision, but lower skewness or a smaller correlation does not guarantee better forecasts. The cell stores the Box–Cox series and parameters for later use; it does not select a final scale or transform the existing forecasting models. Forecasts from a transformed model would need to be converted back to MW.
 
 ```{python}
 scale_rows = []
@@ -337,6 +359,12 @@ for region, results in scale_checks.groupby("Region"):
 ```
 
 ## 12. Time Series Diagnostics
+
+This cell examines dependence over time and whether first differencing helps stabilize each region's demand. The **ACF** measures correlation with earlier observations; the **PACF** measures the relationship at a lag after accounting for the intervening lags. The dashed line marks lag 7, or one week. First differencing calculates today's demand minus yesterday's: a rise from 30,000 MW to 32,000 MW becomes a change of **+2,000 MW**. The first date is dropped because it has no previous observation.
+
+The KPSS test here uses `regression="c"`, whose null hypothesis is stationarity around a constant level. If the statistic exceeds the **5% critical value**, the table reports rejection. Failure to reject is not proof of stationarity, and this specification does not test stationarity around a deterministic trend. See the [KPSS documentation](https://www.statsmodels.org/stable/generated/statsmodels.tsa.stattools.kpss.html) for that distinction.
+
+The printed `d = 0` or `d = 1` is a starting suggestion for the number of ordinary differences in ARIMA. Interpret it with the plots, remaining seasonal patterns, and forecast validation. Both tests use the original MW series and its first difference, regardless of the transformation comparisons in section 11; they do not diagnose fitted-model residuals or update the earlier ARIMA specification.
 
 ```{python}
 stationarity_rows = []
